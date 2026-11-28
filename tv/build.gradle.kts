@@ -239,7 +239,7 @@ android {
         create("app") {
             dimension = "mode"
             // Standard TV app behavior (tile on system home)
-            applicationId = "ca.devmesh.seerrtv"
+            applicationId = "de.homecenter.seerrtv"
             buildConfigField("Boolean", "IS_LAUNCHER_BUILD", "false")
         }
         create("launcher") {

@@ -331,23 +331,27 @@ object SharedPreferencesUtil {
         isValid: Boolean
     ) {
         val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val protectedCfClientSecret = CredentialStorage.encrypt(KEY_CF_CLIENT_SECRET, config.cfClientSecret)
+        val protectedApiKey = CredentialStorage.encrypt(KEY_API_KEY, config.apiKey)
+        val protectedPassword = CredentialStorage.encrypt(KEY_PASSWORD, config.password)
+        val protectedPlexAuthToken = CredentialStorage.encrypt(KEY_PLEX_AUTH_TOKEN, config.plexAuthToken)
         sharedPrefs.edit(commit = true) {
             putString(KEY_PROTOCOL, config.protocol)
             putString(KEY_HOSTNAME, normalizedHostname)
             putBoolean(KEY_CLOUDFLARE_ENABLED, config.cloudflareEnabled)
             putString(KEY_CF_CLIENT_ID, config.cfClientId)
-            putString(KEY_CF_CLIENT_SECRET, config.cfClientSecret)
+            putString(KEY_CF_CLIENT_SECRET, protectedCfClientSecret)
             putString(KEY_AUTH_TYPE, config.getAuthType().type)
-            putString(KEY_API_KEY, config.apiKey)
+            putString(KEY_API_KEY, protectedApiKey)
             putString(KEY_USERNAME, config.username)
-            putString(KEY_PASSWORD, config.password)
+            putString(KEY_PASSWORD, protectedPassword)
             putString(KEY_JELLYFIN_HOSTNAME, normalizedJellyfinHostname)
             putInt(KEY_JELLYFIN_PORT, config.jellyfinPort)
             putBoolean(KEY_JELLYFIN_USE_SSL, config.jellyfinUseSsl)
             putString(KEY_JELLYFIN_URL_BASE, config.jellyfinUrlBase)
             putString(KEY_JELLYFIN_EMAIL, config.jellyfinEmail)
             putString(KEY_PLEX_CLIENT_ID, config.plexClientId)
-            putString(KEY_PLEX_AUTH_TOKEN, config.plexAuthToken)
+            putString(KEY_PLEX_AUTH_TOKEN, protectedPlexAuthToken)
             putBoolean(KEY_CONFIG_VALID, isValid)
             putString(KEY_API_URL, "${config.protocol}://${normalizedHostname}")
             putBoolean(KEY_FOLDER_SELECTION_ENABLED, false)
@@ -357,14 +361,12 @@ object SharedPreferencesUtil {
     fun hasApiConfig(context: Context): Boolean {
         val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         // If we already have profiles, treat configuration as present when an active profile exists
-        val profilesJson = sharedPrefs.getString(KEY_PROFILES_JSON, null)
-        if (!profilesJson.isNullOrBlank()) {
-            val profiles = runCatching { json.decodeFromString<List<UserProfile>>(profilesJson) }
-                .getOrElse { emptyList() }
+        if (sharedPrefs.contains(KEY_PROFILES_JSON)) {
+            val profiles = getProfiles(context)
             val activeId = sharedPrefs.getString(KEY_ACTIVE_PROFILE_ID, null)
             return profiles.isNotEmpty() && activeId != null && profiles.any { it.id == activeId }
         }
-        return sharedPrefs.getBoolean(KEY_CONFIG_VALID, false)
+        return sharedPrefs.getBoolean(KEY_CONFIG_VALID, false) && getConfig(context) != null
     }
 
     fun saveConfig(context: Context, config: SeerrConfig, isValid: Boolean) {
@@ -384,7 +386,7 @@ object SharedPreferencesUtil {
         // Profile-aware config persistence:
         // - If profiles already exist, update the active profile's embedded config.
         // - If this is the first time saving config, create a default local profile snapshot.
-        val profilesJson = sharedPrefs.getString(KEY_PROFILES_JSON, null)
+        val profilesJson = CredentialStorage.read(sharedPrefs, KEY_PROFILES_JSON)
         val embeddedConfig = config.copy(
             hostname = normalizedHostname,
             jellyfinHostname = normalizedJellyfinHostname,
@@ -393,7 +395,7 @@ object SharedPreferencesUtil {
         )
 
         if (!profilesJson.isNullOrBlank()) {
-            val profiles = json.decodeFromString<List<UserProfile>>(profilesJson)
+            val profiles = decodeProfiles(profilesJson).orEmpty()
             val activeId = sharedPrefs.getString(KEY_ACTIVE_PROFILE_ID, null)
             val actualActiveId = activeId ?: profiles.firstOrNull()?.id
             if (actualActiveId != null) {
@@ -471,15 +473,11 @@ object SharedPreferencesUtil {
         val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
         // If profiles exist and an active profile is set, prefer its embedded config
-        val profilesJson = sharedPrefs.getString(KEY_PROFILES_JSON, null)
         val activeProfileId = sharedPrefs.getString(KEY_ACTIVE_PROFILE_ID, null)
-        if (!profilesJson.isNullOrBlank() && !activeProfileId.isNullOrBlank()) {
-            val profiles = runCatching { json.decodeFromString<List<UserProfile>>(profilesJson) }
-                .getOrElse { emptyList() }
+        if (sharedPrefs.contains(KEY_PROFILES_JSON) && !activeProfileId.isNullOrBlank()) {
+            val profiles = getProfiles(context)
             val activeProfile = profiles.firstOrNull { it.id == activeProfileId }
-            if (activeProfile != null) {
-                return activeProfile.config
-            }
+            return activeProfile?.config
         }
 
         val protocol = sharedPrefs.getString(KEY_PROTOCOL, null) ?: return null
@@ -525,24 +523,25 @@ object SharedPreferencesUtil {
             hostname = hostname,
             cloudflareEnabled = sharedPrefs.getBoolean(KEY_CLOUDFLARE_ENABLED, false),
             cfClientId = sharedPrefs.getString(KEY_CF_CLIENT_ID, "") ?: "",
-            cfClientSecret = sharedPrefs.getString(KEY_CF_CLIENT_SECRET, "") ?: "",
+            cfClientSecret = CredentialStorage.read(sharedPrefs, KEY_CF_CLIENT_SECRET) ?: if (sharedPrefs.contains(KEY_CF_CLIENT_SECRET)) return null else "",
             authType = authType,
-            apiKey = sharedPrefs.getString(KEY_API_KEY, "") ?: "",
+            apiKey = CredentialStorage.read(sharedPrefs, KEY_API_KEY) ?: if (sharedPrefs.contains(KEY_API_KEY)) return null else "",
             username = sharedPrefs.getString(KEY_USERNAME, "") ?: "",
-            password = sharedPrefs.getString(KEY_PASSWORD, "") ?: "",
+            password = CredentialStorage.read(sharedPrefs, KEY_PASSWORD) ?: if (sharedPrefs.contains(KEY_PASSWORD)) return null else "",
             jellyfinHostname = jellyfinHostname,
             jellyfinPort = sharedPrefs.getInt(KEY_JELLYFIN_PORT, 8096),
             jellyfinUseSsl = sharedPrefs.getBoolean(KEY_JELLYFIN_USE_SSL, false),
             jellyfinUrlBase = sharedPrefs.getString(KEY_JELLYFIN_URL_BASE, "/") ?: "/",
             jellyfinEmail = sharedPrefs.getString(KEY_JELLYFIN_EMAIL, "") ?: "",
             plexClientId = sharedPrefs.getString(KEY_PLEX_CLIENT_ID, "") ?: "",
-            plexAuthToken = sharedPrefs.getString(KEY_PLEX_AUTH_TOKEN, "") ?: "",
+            plexAuthToken = CredentialStorage.read(sharedPrefs, KEY_PLEX_AUTH_TOKEN) ?: if (sharedPrefs.contains(KEY_PLEX_AUTH_TOKEN)) return null else "",
             isSubmitted = true,
             createdAt = ""
         )
     }
 
     fun clearConfig(context: Context) {
+        decodedProfiles = null
         val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         sharedPrefs.edit(commit = true) {
             clear()
@@ -567,8 +566,8 @@ object SharedPreferencesUtil {
      */
     internal fun decodeProfiles(rawJson: String): List<UserProfile>? =
         runCatching { this.json.decodeFromString<List<UserProfile>>(rawJson) }
-            .getOrElse { error ->
-                Log.e("SharedPreferencesUtil", "Failed to decode profiles JSON", error)
+            .getOrElse {
+                Log.e("SharedPreferencesUtil", "Failed to decode profiles JSON")
                 null
             }
 
@@ -581,18 +580,21 @@ object SharedPreferencesUtil {
 
     fun getProfiles(context: Context): List<UserProfile> {
         val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val json = sharedPrefs.getString(KEY_PROFILES_JSON, null) ?: return emptyList()
-        decodedProfiles?.let { (cachedJson, profiles) -> if (cachedJson == json) return profiles }
+        val stored = sharedPrefs.getString(KEY_PROFILES_JSON, null) ?: return emptyList()
+        decodedProfiles?.let { (cachedJson, profiles) -> if (cachedJson == stored) return profiles }
+        val json = CredentialStorage.read(sharedPrefs, KEY_PROFILES_JSON) ?: return emptyList()
         val profiles = decodeProfiles(json) ?: return emptyList()
-        decodedProfiles = json to profiles
+        sharedPrefs.getString(KEY_PROFILES_JSON, null)?.let { current ->
+            if (current == stored) decodedProfiles = current to profiles
+        }
         return profiles
     }
 
     fun saveProfiles(context: Context, profiles: List<UserProfile>) {
         val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val json = this.json.encodeToString(profiles)
+        val encrypted = CredentialStorage.encrypt(KEY_PROFILES_JSON, json.encodeToString(profiles))
         sharedPrefs.edit(commit = true) {
-            putString(KEY_PROFILES_JSON, json)
+            putString(KEY_PROFILES_JSON, encrypted)
         }
     }
 
@@ -730,6 +732,7 @@ object SharedPreferencesUtil {
             true
         } else {
             saveProfiles(context, updated)
+            clearLegacyApiConfig(context)
             setActiveProfileId(context, updated.first().id)
             true
         }
@@ -741,11 +744,16 @@ object SharedPreferencesUtil {
      */
     fun ensureProfilesInitialized(context: Context) {
         val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val profilesJson = sharedPrefs.getString(KEY_PROFILES_JSON, null)
+        // Upgrade the snapshot even when the active profile takes precedence.
+        listOf(KEY_PASSWORD, KEY_API_KEY, KEY_CF_CLIENT_SECRET, KEY_PLEX_AUTH_TOKEN).forEach {
+            if (sharedPrefs.contains(it)) CredentialStorage.read(sharedPrefs, it)
+        }
+        val profilesJson = CredentialStorage.read(sharedPrefs, KEY_PROFILES_JSON)
         val activeProfileId = sharedPrefs.getString(KEY_ACTIVE_PROFILE_ID, null)
 
         // Fresh install with legacy config
         if (profilesJson.isNullOrBlank()) {
+            if (sharedPrefs.contains(KEY_PROFILES_JSON)) return
             val legacyConfig = getConfig(context)
             val hasLegacyConfig = legacyConfig != null && legacyConfig.isSubmitted
             if (!hasLegacyConfig) return
@@ -1209,11 +1217,7 @@ object SharedPreferencesUtil {
     ) {
         val trimmed = displayName.trim()
         if (trimmed.isEmpty()) return
-        val profilesJson =
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_PROFILES_JSON, null)
-                ?: return
-        val profiles = runCatching { json.decodeFromString<List<UserProfile>>(profilesJson) }
-            .getOrElse { return }
+        val profiles = getProfiles(context)
         if (profiles.isEmpty()) return
         val activeId = resolveIdentitySyncTargetProfileId(
             profiles = profiles,
